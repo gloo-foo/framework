@@ -2,6 +2,8 @@ package gloo
 
 // Switch is the interface for flag types.
 // All flag types should implement this interface to configure the `flags` struct.
+//
+// Deprecated: implement [Option], which has no pointer and takes the settings by value.
 type Switch[T any] interface {
 	Configure(*T)
 }

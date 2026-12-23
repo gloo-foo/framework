@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -451,5 +453,65 @@ func TestByteFileSourceTerminatedNUL(t *testing.T) {
 		Stream(context.Background()).Collect()
 	if err != nil || len(got) != 2 || string(got[0]) != "p" || string(got[1]) != "q" {
 		t.Fatalf("got %v err=%v, want [p q]", got, err)
+	}
+}
+
+// lineSources reads contents through each kind of line source, as strings.
+func lineSources(t *testing.T, contents []string) map[string]func() ([]string, error) {
+	t.Helper()
+	fs := afero.NewMemMapFs()
+	files := make([]File, len(contents))
+	for i, content := range contents {
+		files[i] = File(strconv.Itoa(i))
+		if err := afero.WriteFile(fs, string(files[i]), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readers := func() []io.Reader {
+		out := make([]io.Reader, len(contents))
+		for i, content := range contents {
+			out[i] = strings.NewReader(content)
+		}
+		return out
+	}
+	return map[string]func() ([]string, error){
+		"FileSource":       func() ([]string, error) { return linesOf(FileSource(fs, files)) },
+		"ByteFileSource":   func() ([]string, error) { return linesOf(ByteFileSource(fs, files)) },
+		"ReaderSource":     func() ([]string, error) { return linesOf(ReaderSource(readers())) },
+		"ByteReaderSource": func() ([]string, error) { return linesOf(ByteReaderSource(readers())) },
+	}
+}
+
+func linesOf[T string | []byte](src Source[T]) ([]string, error) {
+	items, err := src.Stream(context.Background()).Collect()
+	lines := make([]string, len(items))
+	for i, item := range items {
+		lines[i] = string(item)
+	}
+	return lines, err
+}
+
+// Every line source gives the lines of each input in order, whatever the number
+// of inputs and the length of a line.
+func TestLineSourcesReadEachInput(t *testing.T) {
+	long := strings.Repeat("x", 4*initialScanBufferSize)
+	tests := []struct {
+		name     string
+		contents []string
+		want     []string
+	}{
+		{name: "no input"},
+		{name: "two inputs", contents: []string{"a\nb", "c\nd\n"}, want: []string{"a", "b", "c", "d"}},
+		{name: "long line", contents: []string{"a\n" + long + "\nb"}, want: []string{"a", long, "b"}},
+	}
+	for _, tt := range tests {
+		for source, read := range lineSources(t, tt.contents) {
+			t.Run(tt.name+"/"+source, func(t *testing.T) {
+				got, err := read()
+				if err != nil || !slices.Equal(got, tt.want) {
+					t.Errorf("got %d lines, error %v; want %d lines", len(got), err, len(tt.want))
+				}
+			})
+		}
 	}
 }

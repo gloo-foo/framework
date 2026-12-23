@@ -183,8 +183,8 @@ func TestReadersFromClosesAlreadyOpenedOnError(t *testing.T) {
 	if !errors.Is(err, ErrFileNotFound) {
 		t.Fatalf("got %v, want ErrFileNotFound", err)
 	}
-	if !opened.closed {
-		t.Error("reader opened before the failure should be closed")
+	if opened.closes != 1 {
+		t.Errorf("reader opened before the failure closed %d times, want 1", opened.closes)
 	}
 }
 
@@ -235,11 +235,11 @@ func TestReaderFromMissingFileError(t *testing.T) {
 type trackingCloser struct {
 	io.Reader
 	err    error
-	closed bool
+	closes int
 }
 
 func (c *trackingCloser) Close() error {
-	c.closed = true
+	c.closes++
 	return c.err
 }
 
@@ -253,7 +253,7 @@ func TestMultiReadCloserClosesAll(t *testing.T) {
 	if err := m.Close(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !a.closed || !b.closed {
+	if a.closes != 1 || b.closes != 1 {
 		t.Error("all underlying readers should be closed")
 	}
 }
@@ -270,7 +270,7 @@ func TestMultiReadCloserJoinsErrors(t *testing.T) {
 	if !errors.Is(err, errA) || !errors.Is(err, errB) {
 		t.Errorf("Close should join both errors, got %v", err)
 	}
-	if !ok.closed {
+	if ok.closes != 1 {
 		t.Error("a failing Close must not stop later closers")
 	}
 }

@@ -20,7 +20,7 @@ const DefaultChunkSize ChunkSize = 64 * 1024
 // stripping — so NUL bytes, partial lines, and missing final newlines survive
 // untouched. Wire it to RawWriteTo for a byte-identical copy (`cat` of a
 // binary file). A size <= 0 uses DefaultChunkSize. Each chunk is independently
-// allocated and safe to retain.
+// allocated and safe to retain. [ReaderSource] says how it ends.
 func ChunkReaderSource(readers []io.Reader, size ChunkSize) Source[[]byte] {
 	return chunkReaderSource{readers: readers, size: size.orDefault()}
 }
@@ -46,12 +46,8 @@ type chunkReaderSource struct {
 }
 
 func (s chunkReaderSource) Stream(ctx context.Context) Stream[[]byte] {
-	return Generate(ctx, func(_ context.Context, send func([]byte) bool, sendErr func(error)) {
-		for _, r := range s.readers {
-			if !chunkReader(r, s.size, send, sendErr) {
-				return
-			}
-		}
+	return Generate(ctx, func(pctx context.Context, send func([]byte) bool, sendErr func(error)) {
+		eachReader(pctx, s.readers, chunkInput(pctx, s.size, send, sendErr), sendErr)
 	})
 }
 
@@ -64,33 +60,16 @@ type chunkFileSource struct {
 }
 
 func (s chunkFileSource) Stream(ctx context.Context) Stream[[]byte] {
-	return Generate(ctx, func(_ context.Context, send func([]byte) bool, sendErr func(error)) {
-		for _, file := range s.files {
-			if !chunkFile(s.fs, file, s.size, send, sendErr) {
-				return
-			}
-		}
+	return Generate(ctx, func(pctx context.Context, send func([]byte) bool, sendErr func(error)) {
+		eachFile(pctx, s.fs, s.files, chunkInput(pctx, s.size, send, sendErr), sendErr)
 	})
 }
 
-// chunkFile opens, chunks, and closes one file. It returns false once the
-// consumer has stopped, so the caller stops opening further files.
-func chunkFile(fs afero.Fs, file File, size ChunkSize, send func([]byte) bool, sendErr func(error)) bool {
-	f, err := fs.Open(string(file))
-	if err != nil {
-		sendErr(err)
-		return true
+// chunkInput returns the use of one input by a chunk source.
+func chunkInput(ctx context.Context, size ChunkSize, send func([]byte) bool, sendErr func(error)) useInput {
+	return func(r io.Reader) bool {
+		return chunkAll(newAwaitedReader(ctx, r, size), size, send, sendErr)
 	}
-	defer closeReporting(f, sendErr)()
-	return chunkAll(f, size, send, sendErr)
-}
-
-// chunkReader chunks a single reader, closing it afterward if it is a Closer.
-func chunkReader(r io.Reader, size ChunkSize, send func([]byte) bool, sendErr func(error)) bool {
-	if c, ok := r.(io.Closer); ok {
-		defer closeReporting(c, sendErr)()
-	}
-	return chunkAll(r, size, send, sendErr)
 }
 
 // chunkAll reads r to EOF in size-byte chunks, sending each verbatim. Each

@@ -72,7 +72,7 @@ func TestGenerate_DownstreamStopIsSilentAndTerminates(t *testing.T) {
 
 // External cancellation is the ^C analogue: the producer surfaces the context
 // cause exactly once, then closes.
-func TestGenerate_ExternalCancelSurfacesCauseOnce(t *testing.T) {
+func TestSurfaceCancellation_ExternalCancelOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	s := Generate(ctx, func(_ context.Context, send func(int) bool, _ func(error)) {
@@ -373,5 +373,19 @@ func TestGenerate_ConcurrentSendAndSendErrAreRaceFree(t *testing.T) {
 	}
 	if values != 2 || errs != 2 {
 		t.Errorf("got %d values and %d errors, want 2 and 2", values, errs)
+	}
+}
+
+// The teardown handle of an origin runs once however many stages call it: a
+// second run would close a closed channel, which panics.
+func TestStopper_Idempotent(t *testing.T) {
+	upstreamStops := 0
+	stop := newGenerator[int](context.Background()).stopper(func() { upstreamStops++ })
+
+	stop()
+	stop()
+
+	if upstreamStops != 1 {
+		t.Errorf("upstream stopped %d times, want 1", upstreamStops)
 	}
 }

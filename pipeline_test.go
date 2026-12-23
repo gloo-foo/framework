@@ -129,3 +129,14 @@ func TestPipelineUsableAsCommandInPipe(t *testing.T) {
 		t.Errorf("got %v, want [HI!!]", got)
 	}
 }
+
+func TestPipelinePropagatesError(t *testing.T) {
+	wantErr := errors.New("stage failed")
+	fail := mapCmd(func(string) (string, error) { return "", wantErr })
+	pass := mapCmd(func(s string) (string, error) { return s, nil })
+
+	_, err := Compose(fail).To(pass).Execute(context.Background(), StreamOf("x")).Collect()
+	if !errors.Is(err, wantErr) {
+		t.Errorf("got %v, want %v", err, wantErr)
+	}
+}

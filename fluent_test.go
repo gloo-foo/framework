@@ -505,3 +505,146 @@ func TestSinkContextNilFallsBackToChainContext(t *testing.T) {
 		t.Errorf("sink ran under %v context, want the chain's", got.Value(ctxKey{}))
 	}
 }
+
+// endless emits values until its consumer stops, and closes done when its
+// producer ends.
+type endless struct{ done chan struct{} }
+
+func (e endless) Stream(ctx context.Context) Stream[int] {
+	return Generate(ctx, func(_ context.Context, send func(int) bool, _ func(error)) {
+		defer close(e.done)
+		for i := 0; ; i++ {
+			if !send(i) {
+				return
+			}
+		}
+	})
+}
+
+// oneItemSink reads one item and returns without a Discard.
+type oneItemSink struct{}
+
+func (oneItemSink) Consume(_ context.Context, in Stream[int]) (int, error) {
+	item := <-in.Chan()
+	return item.Value, item.Error
+}
+
+// A terminal that ends early ends the producer too.
+func TestTerminalsTearDownTheSource(t *testing.T) {
+	wantErr := errors.New("boom")
+	failAt2 := func(n int) error {
+		if n == 2 {
+			return wantErr
+		}
+		return nil
+	}
+	fail := mapCmd(func(n int) (int, error) { return n, failAt2(n) })
+	tests := []struct {
+		wantErr error
+		end     func(FluentPipeline) error
+		name    string
+	}{
+		{name: "Collect, stage error", wantErr: wantErr, end: func(p FluentPipeline) error {
+			_, err := p.To(fail).Collect()
+			return err
+		}},
+		{name: "ForEach, stage error", wantErr: wantErr, end: func(p FluentPipeline) error {
+			return p.To(fail).ForEach(func(int) error { return nil })
+		}},
+		{name: "ForEach, callback error", wantErr: wantErr, end: func(p FluentPipeline) error {
+			return p.ForEach(failAt2)
+		}},
+		{name: "Sink, early return", end: func(p FluentPipeline) error {
+			_, err := p.Sink(oneItemSink{})
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := endless{done: make(chan struct{})}
+			if err := tt.end(Chain(src)); !errors.Is(err, tt.wantErr) {
+				t.Errorf("got %v, want %v", err, tt.wantErr)
+			}
+			waitClosed(t, src.done, tt.name)
+		})
+	}
+}
+
+// concreteErr is an error type that is not the error interface. A function that
+// returns it reports a failure on each call, because the value is not nil.
+type concreteErr struct{}
+
+func (concreteErr) Error() string { return "concrete" }
+
+type twoResultCommand struct{}
+
+func (twoResultCommand) Execute(_ context.Context, in Stream[int]) (Stream[int], error) {
+	return in, nil
+}
+
+type oneResultSink struct{}
+
+func (oneResultSink) Consume(context.Context, Stream[int]) int { return 0 }
+
+type concreteErrSink struct{}
+
+func (concreteErrSink) Consume(context.Context, Stream[int]) (int, concreteErr) {
+	return 0, concreteErr{}
+}
+
+// A result list of the wrong shape is a sentinel error, not a panic.
+func TestFluentRejectsWrongResults(t *testing.T) {
+	collect := func(cmd any) error { _, err := Chain(SliceSource([]int{1})).To(cmd).Collect(); return err }
+	sink := func(sink any) error { _, err := Chain(SliceSource([]int{1})).Sink(sink); return err }
+	forEach := func(fn any) error { return Chain(SliceSource([]int{1})).ForEach(fn) }
+	tests := []struct {
+		got, want error
+		name      string
+	}{
+		{name: "command, two results", got: collect(twoResultCommand{}), want: ErrNotCommand},
+		{name: "sink, one result", got: sink(oneResultSink{}), want: ErrNotSink},
+		{name: "sink, concrete error", got: sink(concreteErrSink{}), want: ErrNotSink},
+		{name: "function, no error", got: forEach(func(int) int { return 0 }), want: ErrNotForEachFunc},
+		{
+			name: "function, concrete error",
+			got:  forEach(func(int) concreteErr { return concreteErr{} }),
+			want: ErrNotForEachFunc,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !errors.Is(tt.got, tt.want) {
+				t.Errorf("got %v, want %v", tt.got, tt.want)
+			}
+		})
+	}
+}
+
+func TestChainChangesTypes(t *testing.T) {
+	parse := mapCmd(strconv.Atoi)
+	quote := mapCmd(func(n int) (string, error) { return strconv.Quote(strconv.Itoa(n)), nil })
+
+	got, err := Chain(SliceSource([]string{"1", "2"})).To(parse).To(quote).Collect()
+	if err != nil || !reflect.DeepEqual(got, []string{`"1"`, `"2"`}) {
+		t.Errorf("got %v, error %v", got, err)
+	}
+}
+
+// wiredSource records that a terminal asked it for its stream.
+type wiredSource struct{ isWired *bool }
+
+func (s wiredSource) Stream(context.Context) Stream[int] {
+	*s.isWired = true
+	return StreamOf(1)
+}
+
+func TestChainStartsNothingBeforeATerminal(t *testing.T) {
+	isWired := false
+	p := Chain(wiredSource{isWired: &isWired}).To(mapCmd(func(n int) (int, error) { return n, nil }))
+	if isWired {
+		t.Error("the chain started its source before a terminal")
+	}
+	if _, err := p.Collect(); err != nil || !isWired {
+		t.Errorf("Collect: error %v, source started %t", err, isWired)
+	}
+}

@@ -170,13 +170,14 @@ func TestSubprocess_StreamsConcurrently(t *testing.T) {
 // the data it already received, stderr carries the diagnosis.
 func TestSubprocess_InputErrorPropagates(t *testing.T) {
 	cmd := Subprocess("cat")
+	wantErr := errors.New("upstream broke")
 
 	src := gloo.FuncCommand[[]byte, []byte](func(ctx context.Context, _ gloo.Stream[[]byte]) gloo.Stream[[]byte] {
 		return gloo.Generate(ctx, func(_ context.Context, send func([]byte) bool, sendErr func(error)) {
 			if !send([]byte("good")) {
 				return
 			}
-			sendErr(fmt.Errorf("upstream broke"))
+			sendErr(wantErr)
 		})
 	})
 
@@ -197,7 +198,7 @@ func TestSubprocess_InputErrorPropagates(t *testing.T) {
 		results = append(results, item.Value)
 	}
 
-	if err == nil || !strings.Contains(err.Error(), "upstream broke") {
+	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected upstream error to propagate, got: %v", err)
 	}
 	if len(results) != 1 || string(results[0]) != "good" {

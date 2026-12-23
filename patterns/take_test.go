@@ -208,3 +208,26 @@ func TestTakeStopsAtFirstError(t *testing.T) {
 		t.Errorf("errors = %v, want exactly the upstream error", errs)
 	}
 }
+
+// A cancel from outside passes through two producers, and the consumer sees its
+// cause once.
+func TestTake_ExternalCancelSurfacesOnce(t *testing.T) {
+	src := countUp{done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := patterns.Take[int](1_000_000).Execute(ctx, src.Stream(ctx))
+
+	<-stream.Chan()
+	cancel()
+
+	var errs []error
+	for item := range stream.Chan() {
+		if item.Error != nil {
+			errs = append(errs, item.Error)
+		}
+	}
+	if len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
+		t.Errorf("got errors %v, want one context.Canceled", errs)
+	}
+	stream.Discard()
+	waitClosed(t, src.done, "external cancel")
+}

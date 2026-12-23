@@ -60,15 +60,6 @@ func scanBytes(s *bufio.Scanner) []byte {
 	return append([]byte(nil), s.Bytes()...)
 }
 
-// closeReporting returns a deferred closer that reports any Close error.
-func closeReporting(c io.Closer, sendErr func(error)) func() {
-	return func() {
-		if err := c.Close(); err != nil {
-			sendErr(err)
-		}
-	}
-}
-
 // scanAll scans every record from r, sending each scanned value. A nil split
 // scans lines (the default). It returns false the instant send reports the
 // consumer has stopped, so callers stop early.
@@ -88,74 +79,17 @@ func scanAll[T any](r io.Reader, split bufio.SplitFunc, scan scanFunc[T], send f
 	return true
 }
 
-// scanFile opens, scans, and closes a single file. It returns false once the
-// consumer has stopped, so the caller stops opening further files.
-func scanFile[T any](
-	fs afero.Fs,
-	file File,
+// scanInput returns the use of one input by a line source.
+func scanInput[T any](
+	ctx context.Context,
 	split bufio.SplitFunc,
 	scan scanFunc[T],
 	send func(T) bool,
 	sendErr func(error),
-) bool {
-	f, err := fs.Open(string(file))
-	if err != nil {
-		sendErr(err)
-		return true
+) useInput {
+	return func(r io.Reader) bool {
+		return scanAll(newAwaitedReader(ctx, r, initialScanBufferSize), split, scan, send, sendErr)
 	}
-	defer closeReporting(f, sendErr)()
-	return scanAll(f, split, scan, send, sendErr)
-}
-
-// scanReader scans a single reader, closing it afterward if it is a Closer.
-func scanReader[T any](
-	r io.Reader,
-	split bufio.SplitFunc,
-	scan scanFunc[T],
-	send func(T) bool,
-	sendErr func(error),
-) bool {
-	if c, ok := r.(io.Closer); ok {
-		defer closeReporting(c, sendErr)()
-	}
-	return scanAll(r, split, scan, send, sendErr)
-}
-
-// fileSourceStream creates a stream from files using the given split and scan
-// functions. Generate makes send cancellation-aware, so the source stops
-// mid-file the instant a downstream Take stops reading or the context is
-// cancelled.
-func fileSourceStream[T any](
-	ctx context.Context,
-	fs afero.Fs,
-	files []File,
-	split bufio.SplitFunc,
-	scan scanFunc[T],
-) Stream[T] {
-	return Generate(ctx, func(_ context.Context, send func(T) bool, sendErr func(error)) {
-		for _, file := range files {
-			if !scanFile(fs, file, split, scan, send, sendErr) {
-				return
-			}
-		}
-	})
-}
-
-// readerSourceStream creates a stream from readers using the given split and
-// scan functions.
-func readerSourceStream[T any](
-	ctx context.Context,
-	readers []io.Reader,
-	split bufio.SplitFunc,
-	scan scanFunc[T],
-) Stream[T] {
-	return Generate(ctx, func(_ context.Context, send func(T) bool, sendErr func(error)) {
-		for _, r := range readers {
-			if !scanReader(r, split, scan, send, sendErr) {
-				return
-			}
-		}
-	})
 }
 
 // SliceSource creates a Source from an in-memory slice.
@@ -183,6 +117,7 @@ func (s sliceSource[T]) Stream(ctx context.Context) Stream[T] {
 }
 
 // FileSource creates a stream of string lines from files on the given filesystem.
+// [ReaderSource] says how it ends.
 func FileSource(fs afero.Fs, files []File) Source[string] {
 	return typedFileSource[string]{fs: fs, files: files, scan: scanText}
 }
@@ -216,10 +151,28 @@ type typedFileSource[T any] struct {
 }
 
 func (s typedFileSource[T]) Stream(ctx context.Context) Stream[T] {
-	return fileSourceStream(ctx, s.fs, s.files, s.split, s.scan)
+	return Generate(ctx, func(pctx context.Context, send func(T) bool, sendErr func(error)) {
+		eachFile(pctx, s.fs, s.files, scanInput(pctx, s.split, s.scan, send, sendErr), sendErr)
+	})
 }
 
 // ReaderSource creates a stream of string lines from readers.
+//
+// Each file and reader source of this package ends in the same way:
+//
+//   - S1: When ctx ends, the stream ends with the cause of ctx, unless it already
+//     gave an error. A read or an open that is blocked does not delay the end.
+//   - S2: When the consumer stops, the stream ends without an error. A read or an
+//     open that is blocked does not delay the end.
+//   - S3: The source closes a file, and a reader that is an [io.Closer], when it
+//     stops with it. It does not wait for a blocked read, so Close ends the read of
+//     a pipe or a connection.
+//   - S4: After the end the source sends nothing, so the start of a line does not
+//     pass for a line. It starts no read and no open.
+//   - S5: An open that is blocked at the end closes its file when it returns.
+//
+// The read of a terminal does not end with Close. It takes the next input, which is
+// then lost.
 func ReaderSource(readers []io.Reader) Source[string] {
 	return typedReaderSource[string]{readers: readers, scan: scanText}
 }
@@ -252,5 +205,7 @@ type typedReaderSource[T any] struct {
 }
 
 func (s typedReaderSource[T]) Stream(ctx context.Context) Stream[T] {
-	return readerSourceStream(ctx, s.readers, s.split, s.scan)
+	return Generate(ctx, func(pctx context.Context, send func(T) bool, sendErr func(error)) {
+		eachReader(pctx, s.readers, scanInput(pctx, s.split, s.scan, send, sendErr), sendErr)
+	})
 }

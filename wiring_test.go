@@ -324,3 +324,19 @@ func TestRawWriteToWriteErrorStopsEndlessUpstream(t *testing.T) {
 		t.Errorf("got %v, want the write error", err)
 	}
 }
+
+// The lines before a stream error reach the writer.
+func TestFlushReporting_AlwaysFlushes(t *testing.T) {
+	var buf bytes.Buffer
+	wantErr := errors.New("boom")
+	in := Generate(context.Background(), func(_ context.Context, send func(string) bool, sendErr func(error)) {
+		if send("a") && send("b") {
+			sendErr(wantErr)
+		}
+	})
+
+	count, err := WriteTo(&buf).Consume(context.Background(), in)
+	if count != 2 || !errors.Is(err, wantErr) || buf.String() != "a\nb\n" {
+		t.Errorf("wrote %q, count %d, error %v; want both lines, 2, %v", buf.String(), count, err, wantErr)
+	}
+}

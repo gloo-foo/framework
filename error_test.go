@@ -15,12 +15,9 @@ import (
 // errSentinel is declared exactly as every consumer declares one.
 const errSentinel Error = "something broke"
 
-func TestErrorImplementsError(t *testing.T) {
-	var err error = errSentinel
-	if err.Error() != "something broke" {
-		t.Errorf("Error() = %q, want the declared constant text", err.Error())
-	}
-}
+// A sentinel is an error. Its text is the contract of errs.Const, which
+// TestErrorIsErrsConst ties to it.
+var _ error = errSentinel
 
 func TestErrorIsErrsConst(t *testing.T) {
 	// The alias contract: a gloo.Error IS an errs.Const — same type, so a

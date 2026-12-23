@@ -117,8 +117,8 @@ func writeLines[T any](input Stream[T], write lineWriter[T]) (int, error) {
 }
 
 // flushReporting flushes buffered output, reporting the stream error first or
-// the flush error otherwise — buffered records written before a failure are
-// never lost.
+// the flush error otherwise. It always flushes, so the records written before a
+// stream error reach the writer.
 func flushReporting[N int | ByteCount](w *bufio.Writer, count N, streamErr error) (N, error) {
 	flushErr := w.Flush()
 	if streamErr != nil {

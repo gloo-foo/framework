@@ -12,7 +12,7 @@ import (
 // streamBuffer gives each producer-backed stage a small channel buffer,
 // mirroring the ~64KB kernel buffer behind a shell pipe. It is a throughput
 // win with no semantic change: teardown still propagates, just modulo the items
-// already buffered (exactly like a shell, where head can read a little past
+// already buffered (as in a shell, where head can read a little past
 // what it prints before the producer sees SIGPIPE).
 const streamBuffer = 64
 
@@ -25,11 +25,11 @@ const ErrStopReading Error = "gloo: downstream stopped reading"
 
 // producerFunc emits values via send and errors via sendErr. send returns
 // false once the consumer has stopped (via Stream.Discard) or the context was
-// cancelled; the producer MUST return promptly when it does, exactly as a
-// shell tool dies on SIGPIPE.
+// cancelled, and does not emit the value (S6); the producer MUST return promptly
+// when it does, as a shell tool dies on SIGPIPE.
 //
 // send and sendErr are safe for concurrent use by goroutines the producer
-// spawns, but MUST NOT be called after the producer returns — the stream
+// spawns, but every call MUST end before the producer returns — the stream
 // closes at that point. A producer that fans out must join every goroutine
 // before returning.
 type producerFunc[T any] func(ctx context.Context, send func(T) bool, sendErr func(error))
@@ -109,6 +109,9 @@ func (g generator[T]) run(producer producerFunc[T]) {
 // send delivers a value, reporting false once the consumer has stopped or the
 // context was cancelled.
 func (g generator[T]) send(v T) bool {
+	if g.pctx.Err() != nil {
+		return false
+	}
 	select {
 	case g.ch <- rill.Try[T]{Value: v}:
 		return true

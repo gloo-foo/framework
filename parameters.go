@@ -14,8 +14,8 @@ const ErrFileNotFound Error = "file not found"
 // File is a positional argument naming a filesystem path.
 type File string
 
-// Warning messages emitted when an argument cannot be classified as a
-// positional of the command's expected type.
+// Warning messages emitted when an argument is not a positional of
+// the command's expected type.
 const (
 	warnReaderUnsupported = "io.Reader not supported for this command type"
 	warnStringUnsupported = "string not supported for this command type (use a custom type or File)"
@@ -30,6 +30,9 @@ var (
 // NewParameters classifies a heterogeneous argument list into typed positional
 // values, Switch[F] flags, and an ambiguous bin. Files named by File
 // positionals are opened lazily by Reader/ReadersFrom, not here.
+//
+// Deprecated: an argument that is not a flag or an operand is dropped, and the
+// command still runs. Take [Option] values and apply them with [Configure].
 func NewParameters[P, F any](parameters ...any) Parameters[P, F] {
 	var b paramBuilder[P, F]
 	for _, arg := range parameters {

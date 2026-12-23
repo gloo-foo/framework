@@ -160,3 +160,15 @@ func TestChunkFileSourceStopsAcrossFilesOnDiscard(t *testing.T) {
 	}()
 	waitClosed(t, done, "chunk file source discard")
 }
+
+// The read of a chunk can end before the consumer stops, and its send after.
+// The source then ends at the send and reads no further.
+func TestChunkAllStopsAtARefusedSend(t *testing.T) {
+	in := strings.NewReader("abcdef")
+	refuse := func([]byte) bool { return false }
+	report := func(err error) { t.Errorf("reported %v, want no error", err) }
+
+	if chunkAll(in, 2, refuse, report) || in.Len() != 4 {
+		t.Errorf("%d bytes left, want an end with 4 left", in.Len())
+	}
+}

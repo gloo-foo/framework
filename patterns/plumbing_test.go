@@ -1,10 +1,15 @@
 package patterns_test
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/spf13/afero"
+
 	gloo "github.com/gloo-foo/framework"
+	"github.com/gloo-foo/framework/patterns"
 )
 
 // run executes cmd over input built from a slice and returns the collected
@@ -99,4 +104,98 @@ func TestComposition_CommandsAsValues(t *testing.T) {
 		"error: five",
 	}, pipeline)
 	expectStrings(t, results, "ERROR: ONE", "ERROR: THREE", "ERROR: FOUR")
+}
+
+// A stop passes through stages that have no producer of their own.
+func TestComposition_StopPassesThroughPureTransforms(t *testing.T) {
+	src := countUp{done: make(chan struct{})}
+	double := patterns.Map(func(n int) (int, error) { return n * 2, nil })
+	keepAll := patterns.Filter(func(int) (bool, error) { return true, nil })
+	pipeline := gloo.Pipe(gloo.Pipe(double, keepAll), patterns.Take[int](3))
+
+	got, err := pipeline.Execute(context.Background(), src.Stream(context.Background())).Collect()
+	if err != nil || len(got) != 3 || got[0] != 0 || got[1] != 2 || got[2] != 4 {
+		t.Errorf("got %v, error %v; want [0 2 4]", got, err)
+	}
+	waitClosed(t, src.done, "map | filter | Take(3)")
+}
+
+// cut is `cut -d<delim> -f<field>`.
+func cut(delim string, field int) gloo.Command[string, string] {
+	return patterns.Map(func(line string) (string, error) { return strings.Split(line, delim)[field-1], nil })
+}
+
+// replace is `sed s/from/to/`.
+func replace(from, to string) gloo.Command[string, string] {
+	return patterns.Map(func(line string) (string, error) { return strings.Replace(line, from, to, 1), nil })
+}
+
+// Each row is a shell pipeline that writes its output to a file.
+func TestComposition_ShellPipelines(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	for name, content := range map[string]string{
+		"access.log": "10.0.0.1 GET 200\n10.0.0.2 POST 500\n10.0.0.3 GET 500",
+		"error.log":  "10.0.0.2 error 500\n10.0.0.4 error 400\n",
+	} {
+		if err := afero.WriteFile(fs, name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := func(items ...string) gloo.Source[string] { return gloo.SliceSource(items) }
+
+	tests := []struct {
+		src  gloo.Source[string]
+		cmd  gloo.Command[string, string]
+		name string
+		want string
+	}{
+		{
+			name: "cat access.log error.log | grep 500 | cut -f1 | sort | uniq | nl",
+			src:  gloo.FileSource(fs, []gloo.File{"access.log", "error.log"}),
+			cmd:  gloo.Compose(Grep("500")).To(cut(" ", 1)).To(Sort()).To(Uniq()).To(Nl()),
+			want: "1\t10.0.0.2\n2\t10.0.0.3\n",
+		},
+		{
+			name: "grep WARN | sed s/WARN/WARNING/ | tr a-z A-Z | head -2",
+			src:  lines("INFO: good", "WARN: disk", "WARN: memory", "WARN: cpu"),
+			cmd:  gloo.Compose(Grep("WARN")).To(replace("WARN", "WARNING")).To(ToUpper()).To(Head(2)),
+			want: "WARNING: DISK\nWARNING: MEMORY\n",
+		},
+		{
+			name: "sort | uniq | tac",
+			src:  lines("c", "a", "b", "a", "c"),
+			cmd:  gloo.Compose(Sort()).To(Uniq()).To(Tac()),
+			want: "c\nb\na\n",
+		},
+		{
+			name: "tail -3 | cut -d, -f2 | sort",
+			src:  lines("id,name", "1,alice", "4,dave", "3,charlie", "2,bob"),
+			cmd:  gloo.Compose(Tail(3)).To(cut(",", 2)).To(Sort()),
+			want: "bob\ncharlie\ndave\n",
+		},
+		{
+			name: "a pipeline as a stage",
+			src:  lines("foo qux", "foo baz"),
+			cmd:  gloo.Compose[string](gloo.Compose(replace("foo", "bar")).To(ToUpper())).To(Sort()),
+			want: "BAR BAZ\nBAR QUX\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			count, err := gloo.Into(context.Background(), tt.src, tt.cmd, gloo.WriteTo(&out))
+			if err != nil || out.String() != tt.want || count != strings.Count(tt.want, "\n") {
+				t.Errorf("wrote %q, count %d, error %v; want %q", out.String(), count, err, tt.want)
+			}
+		})
+	}
+}
+
+// A stage with its own state gives nothing for an empty input.
+func TestComposition_EmptyInput(t *testing.T) {
+	for name, cmd := range map[string]gloo.Command[string, string]{
+		"StatefulMap": Nl(), "StatefulFilter": Head(5), "Expand": Words(),
+	} {
+		t.Run(name, func(t *testing.T) { expectStrings(t, run(t, []string{}, cmd)) })
+	}
 }

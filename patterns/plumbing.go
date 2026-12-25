@@ -34,15 +34,6 @@ func collectInput[In any](in gloo.Stream[In], sendErr func(error)) ([]In, bool) 
 	return items, true
 }
 
-// sendEach emits each item in order, stopping early if the consumer stopped.
-func sendEach[T any](items []T, send func(T) bool) {
-	for _, item := range items {
-		if !send(item) {
-			return
-		}
-	}
-}
-
 // eachValue drives every input item through visit, forwarding upstream error
 // items unchanged and CONTINUING — a shell filter keeps processing after
 // writing an error line. visit returns false once the downstream has stopped;

@@ -5,15 +5,18 @@ package gloo
 //   - O1: A value that is not an option of the command does not compile. That
 //     covers a file operand, a string and an option of another command.
 //
-// A command names its own options, and takes them in place of ...any:
+// A command names its own options, and takes them in place of ...any. Its settings
+// are an exported type with unexported fields:
 //
-//	type Option = gloo.Option[flags]
+//	type Option = gloo.Option[Settings]
 //
-//	func (n HeadLines) Configure(f flags) flags { f.lines = n; return f }
+//	type Settings struct{ lines HeadLines }
+//
+//	func (n HeadLines) Configure(s Settings) Settings { s.lines = n; return s }
 //
 //	func Head(options ...Option) gloo.Command[[]byte, []byte] {
-//		f := gloo.Configure(flags{lines: 10}, options...)
-//		return patterns.Head[[]byte](patterns.Count(f.lines))
+//		s := gloo.Configure(Settings{lines: 10}, options...)
+//		return patterns.Head[[]byte](patterns.Count(s.lines))
 //	}
 type Option[F any] interface {
 	// Configure returns settings with this option set.

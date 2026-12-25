@@ -1,8 +1,6 @@
 package patterns
 
 import (
-	"github.com/destel/rill"
-
 	gloo "github.com/gloo-foo/framework"
 )
 
@@ -29,42 +27,21 @@ import (
 //
 // n <= 0 emits nothing and stops the upstream immediately.
 func Take[T any](n Count) gloo.Command[T, T] {
-	return produce(func(in gloo.Stream[T], send func(T) bool, sendErr func(error)) {
-		emitN(n, in, send, sendErr)
-		// SIGPIPE analogue: tell the upstream we are done, then drain so a
-		// buffered producer can unblock and exit.
-		in.Discard()
+	if n <= 0 {
+		return produce(func(gloo.Stream[T], func(T) bool, func(error)) {})
+	}
+	return Until(func() func(T) ([]T, error) {
+		var seen Count
+		return func(item T) ([]T, error) {
+			seen++
+			if seen == n {
+				return []T{item}, ErrDone
+			}
+			return []T{item}, nil
+		}
 	})
 }
 
 // Count is the number of items a prefix pattern (Take, Head, Drop) emits or
 // skips — the N of `head -n N`.
 type Count int
-
-// emitN forwards up to n items from in. It returns as soon as n are sent, the
-// input errors, or the consumer downstream of Take stops reading.
-func emitN[T any](n Count, in gloo.Stream[T], send func(T) bool, sendErr func(error)) {
-	if int(n) <= 0 {
-		return
-	}
-	count := 0
-	for item := range in.Chan() {
-		if !forward(item, send, sendErr) {
-			return
-		}
-		count++
-		if count >= int(n) {
-			return
-		}
-	}
-}
-
-// forward emits one item's value, surfacing its error instead. It returns
-// whether emission should continue.
-func forward[T any](item rill.Try[T], send func(T) bool, sendErr func(error)) bool {
-	if item.Error != nil {
-		sendErr(item.Error)
-		return false
-	}
-	return send(item.Value)
-}

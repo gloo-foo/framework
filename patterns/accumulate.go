@@ -48,5 +48,5 @@ func accumulate[T any](in gloo.Stream[T], fn func([]T) ([]T, error), send func(T
 		sendErr(err)
 		return
 	}
-	sendEach(result, send)
+	sendAll(result, send)
 }

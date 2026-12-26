@@ -20,18 +20,23 @@ const MaxLineSize = 1 << 30
 // to MaxLineSize.
 const initialScanBufferSize = 64 * 1024
 
+// newline is the terminator of a line.
+const newline Terminator = '\n'
+
 // scanFunc extracts the current scanner token as a value of type T.
 type scanFunc[T any] func(*bufio.Scanner) T
 
 // NewLineScanner returns a line scanner that handles lines up to MaxLineSize,
 // matching shell line-tool semantics. Command authors reading lines from an
 // io.Reader directly should use this instead of bufio.NewScanner to avoid
-// the default 64KB line-length limit. It returns a value; take its address
+// the default 64KB line-length limit. A line is the text before a newline, and a
+// carriage return is part of it. It returns a value; take its address
 // once (or store it in a variable) and scan from there — do not copy it after
 // the first Scan call.
 func NewLineScanner(r io.Reader) bufio.Scanner {
 	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, initialScanBufferSize), MaxLineSize)
+	s.Split(scanTerminated(newline))
 	return *s
 }
 
@@ -60,14 +65,11 @@ func scanBytes(s *bufio.Scanner) []byte {
 	return append([]byte(nil), s.Bytes()...)
 }
 
-// scanAll scans every record from r, sending each scanned value. A nil split
-// scans lines (the default). It returns false the instant send reports the
+// scanAll scans every record from r, sending each scanned value. It returns false the instant send reports the
 // consumer has stopped, so callers stop early.
 func scanAll[T any](r io.Reader, split bufio.SplitFunc, scan scanFunc[T], send func(T) bool, sendErr func(error)) bool {
 	scanner := NewLineScanner(r)
-	if split != nil {
-		scanner.Split(split)
-	}
+	scanner.Split(split)
 	for scanner.Scan() {
 		if !send(scan(&scanner)) {
 			return false
@@ -117,20 +119,20 @@ func (s sliceSource[T]) Stream(ctx context.Context) Stream[T] {
 }
 
 // FileSource creates a stream of string lines from files on the given filesystem.
+// A line is the text before a newline, and a carriage return is part of it.
 // [ReaderSource] says how it ends.
 func FileSource(fs afero.Fs, files []File) Source[string] {
-	return typedFileSource[string]{fs: fs, files: files, scan: scanText}
+	return FileSourceTerminated(fs, files, newline)
 }
 
 // ByteFileSource creates a stream of []byte lines from files on the given filesystem.
 // Each line is an independent copy, safe to retain after the next scan.
 func ByteFileSource(fs afero.Fs, files []File) Source[[]byte] {
-	return typedFileSource[[]byte]{fs: fs, files: files, scan: scanBytes}
+	return ByteFileSourceTerminated(fs, files, newline)
 }
 
 // FileSourceTerminated is FileSource splitting records at an explicit
-// terminator instead of newlines — pass NUL for -z/-0 style input. Records
-// pass verbatim (no carriage-return stripping).
+// terminator instead of newlines — pass NUL for -z/-0 style input.
 func FileSourceTerminated(fs afero.Fs, files []File, t Terminator) Source[string] {
 	return typedFileSource[string]{fs: fs, files: files, scan: scanText, split: scanTerminated(t)}
 }
@@ -142,7 +144,7 @@ func ByteFileSourceTerminated(fs afero.Fs, files []File, t Terminator) Source[[]
 }
 
 // typedFileSource streams files record-by-record. Value receiver — immutable,
-// reusable. A nil split scans lines.
+// reusable.
 type typedFileSource[T any] struct {
 	fs    afero.Fs
 	scan  scanFunc[T]
@@ -156,7 +158,8 @@ func (s typedFileSource[T]) Stream(ctx context.Context) Stream[T] {
 	})
 }
 
-// ReaderSource creates a stream of string lines from readers.
+// ReaderSource creates a stream of string lines from readers. A line is the text
+// before a newline, and a carriage return is part of it.
 //
 // Each file and reader source of this package ends in the same way:
 //
@@ -174,18 +177,17 @@ func (s typedFileSource[T]) Stream(ctx context.Context) Stream[T] {
 // The read of a terminal does not end with Close. It takes the next input, which is
 // then lost.
 func ReaderSource(readers []io.Reader) Source[string] {
-	return typedReaderSource[string]{readers: readers, scan: scanText}
+	return ReaderSourceTerminated(readers, newline)
 }
 
 // ByteReaderSource creates a stream of []byte lines from readers.
 // Each line is an independent copy, safe to retain after the next scan.
 func ByteReaderSource(readers []io.Reader) Source[[]byte] {
-	return typedReaderSource[[]byte]{readers: readers, scan: scanBytes}
+	return ByteReaderSourceTerminated(readers, newline)
 }
 
 // ReaderSourceTerminated is ReaderSource splitting records at an explicit
-// terminator instead of newlines — pass NUL for -z/-0 style input. Records
-// pass verbatim (no carriage-return stripping).
+// terminator instead of newlines — pass NUL for -z/-0 style input.
 func ReaderSourceTerminated(readers []io.Reader, t Terminator) Source[string] {
 	return typedReaderSource[string]{readers: readers, scan: scanText, split: scanTerminated(t)}
 }
@@ -197,7 +199,7 @@ func ByteReaderSourceTerminated(readers []io.Reader, t Terminator) Source[[]byte
 }
 
 // typedReaderSource streams readers record-by-record. Value receiver —
-// immutable, reusable. A nil split scans lines.
+// immutable, reusable.
 type typedReaderSource[T any] struct {
 	scan    scanFunc[T]
 	split   bufio.SplitFunc

@@ -1,6 +1,7 @@
 package gloo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -513,5 +514,39 @@ func TestLineSourcesReadEachInput(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A line keeps its carriage return, so a copy of a file with Windows line ends
+// is equal to the file.
+func TestLineSourcesKeepCarriageReturns(t *testing.T) {
+	const text = "a\r\n\r\nb\r"
+	want := []string{"a\r", "\r", "b\r"}
+	fs := afero.NewMemMapFs()
+	if err := afero.WriteFile(fs, "crlf", []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader := func() []io.Reader { return []io.Reader{strings.NewReader(text)} }
+	for name, source := range map[string]Source[string]{
+		"FileSource":   FileSource(fs, []File{"crlf"}),
+		"ReaderSource": ReaderSource(reader()),
+	} {
+		got, err := Collect(t.Context(), source.Stream(t.Context()))
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+	for name, source := range map[string]Source[[]byte]{
+		"ByteFileSource":   ByteFileSource(fs, []File{"crlf"}),
+		"ByteReaderSource": ByteReaderSource(reader()),
+	} {
+		got, err := Collect(t.Context(), source.Stream(t.Context()))
+		if text := string(bytes.Join(got, []byte("\n"))); err != nil || text != strings.Join(want, "\n") {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+	scanner := NewLineScanner(strings.NewReader(text))
+	if scanner.Scan(); scanner.Text() != "a\r" {
+		t.Errorf("NewLineScanner: got %q, want %q", scanner.Text(), "a\r")
 	}
 }

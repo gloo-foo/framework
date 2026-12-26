@@ -9,6 +9,9 @@ import (
 	"github.com/spf13/afero"
 )
 
+// File is the path of a file. It has its own type so that a path is not a text.
+type File string
+
 // MaxLineSize bounds how large a single input line may grow (1 GiB).
 // bufio.Scanner's default 64KB token limit would abort pipelines on long
 // lines (minified JSON, JSONL, long log lines), where shell tools like cat,

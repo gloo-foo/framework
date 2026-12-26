@@ -1,12 +1,13 @@
 package patterns
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func runBytes(t *testing.T, input [][]byte, cmd gloo.Command[[]byte, []byte]) []
 }
 
 func TestSubprocess_BasicEcho(t *testing.T) {
-	cmd := Subprocess("echo", "hello world")
+	cmd := Subprocess(Process{Name: "echo", Args: []ProcessArg{"hello world"}})
 
 	results := runBytes(t, [][]byte{}, cmd)
 	if len(results) != 1 || string(results[0]) != "hello world" {
@@ -37,7 +38,7 @@ func TestSubprocess_BasicEcho(t *testing.T) {
 }
 
 func TestSubprocess_CatPassthrough(t *testing.T) {
-	cmd := Subprocess("cat")
+	cmd := Subprocess(Process{Name: "cat"})
 
 	results := runBytes(t, [][]byte{[]byte("line1"), []byte("line2")}, cmd)
 	if len(results) != 2 {
@@ -52,7 +53,7 @@ func TestSubprocess_CatPassthrough(t *testing.T) {
 }
 
 func TestSubprocess_ExitCodeError(t *testing.T) {
-	cmd := Subprocess("false")
+	cmd := Subprocess(Process{Name: "false"})
 
 	ctx := context.Background()
 	src := gloo.SliceSource([][]byte{})
@@ -68,7 +69,7 @@ func TestSubprocess_ContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 
-	cmd := Subprocess("sleep", "10")
+	cmd := Subprocess(Process{Name: "sleep", Args: []ProcessArg{"10"}})
 	src := gloo.SliceSource([][]byte{})
 	stream := cmd.Execute(ctx, src.Stream(ctx))
 	_, err := stream.Collect()
@@ -87,7 +88,7 @@ func TestSubprocess_ContextCancellation(t *testing.T) {
 // more input than the OS pipe buffer is offered: the remaining input is
 // drained and discarded, mirroring shell SIGPIPE semantics.
 func TestSubprocess_ChildExitsEarly(t *testing.T) {
-	cmd := Subprocess("head", "-n", "1")
+	cmd := Subprocess(Process{Name: "head", Args: []ProcessArg{"-n", "1"}})
 
 	// ~1.7MB of input — far beyond the 64KB OS pipe buffer, so the test
 	// deadlocks if Subprocess waits for the child to consume everything.
@@ -124,7 +125,7 @@ func TestSubprocess_ChildExitsEarly(t *testing.T) {
 // child's first output line has been observed; with the old buffering
 // implementation the child never starts and this deadlocks.
 func TestSubprocess_StreamsConcurrently(t *testing.T) {
-	cmd := Subprocess("cat")
+	cmd := Subprocess(Process{Name: "cat"})
 
 	firstOut := make(chan struct{})
 	src := gloo.FuncCommand[[]byte, []byte](func(ctx context.Context, _ gloo.Stream[[]byte]) gloo.Stream[[]byte] {
@@ -169,7 +170,7 @@ func TestSubprocess_StreamsConcurrently(t *testing.T) {
 // shell pipeline where an upstream command dies partway: downstream keeps
 // the data it already received, stderr carries the diagnosis.
 func TestSubprocess_InputErrorPropagates(t *testing.T) {
-	cmd := Subprocess("cat")
+	cmd := Subprocess(Process{Name: "cat"})
 	wantErr := errors.New("upstream broke")
 
 	src := gloo.FuncCommand[[]byte, []byte](func(ctx context.Context, _ gloo.Stream[[]byte]) gloo.Stream[[]byte] {
@@ -209,7 +210,7 @@ func TestSubprocess_InputErrorPropagates(t *testing.T) {
 // Context cancellation sends SIGTERM (not SIGKILL) so the child can clean up.
 func TestSubprocess_CancelSendsSigterm(t *testing.T) {
 	// exec so the shell is replaced and SIGTERM reaches sleep directly.
-	cmd := Subprocess("sh", "-c", "exec sleep 30")
+	cmd := Subprocess(Process{Name: "sh", Args: []ProcessArg{"-c", "exec sleep 30"}})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	src := gloo.SliceSource([][]byte{})
@@ -246,7 +247,7 @@ func TestSubprocess_CancelSendsSigterm(t *testing.T) {
 // return promptly after cancellation instead of blocking on the dead pipe.
 // (The orphan holds inherited fds for its remaining lifetime, so keep it short.)
 func TestSubprocess_CancelWithSurvivingGrandchild(t *testing.T) {
-	cmd := Subprocess("sh", "-c", "sleep 3")
+	cmd := Subprocess(Process{Name: "sh", Args: []ProcessArg{"-c", "sleep 3"}})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	src := gloo.SliceSource([][]byte{})
@@ -274,7 +275,7 @@ func TestSubprocess_CancelWithSurvivingGrandchild(t *testing.T) {
 // A start failure (command not found) must surface promptly even when the
 // input stream never ends: the error is sent before the input is drained.
 func TestSubprocess_StartFailureWithEndlessInput(t *testing.T) {
-	cmd := Subprocess("definitely-not-a-real-command-xyz")
+	cmd := Subprocess(Process{Name: "definitely-not-a-real-command-xyz"})
 
 	endless := gloo.FuncCommand[[]byte, []byte](func(ctx context.Context, _ gloo.Stream[[]byte]) gloo.Stream[[]byte] {
 		return gloo.Generate(ctx, func(_ context.Context, send func([]byte) bool, _ func(error)) {
@@ -302,7 +303,7 @@ func TestSubprocess_StartFailureWithEndlessInput(t *testing.T) {
 
 // Non-zero exit codes propagate as errors (sh -c 'exit 3').
 func TestSubprocess_NonZeroExit(t *testing.T) {
-	cmd := Subprocess("sh", "-c", "exit 3")
+	cmd := Subprocess(Process{Name: "sh", Args: []ProcessArg{"-c", "exit 3"}})
 
 	ctx := context.Background()
 	src := gloo.SliceSource([][]byte{})
@@ -320,7 +321,7 @@ func TestSubprocess_NonZeroExit(t *testing.T) {
 // Unix line-tool semantics. Regression test: previously the final line had no
 // terminator, so newline-counting tools like `wc -l` undercounted by one.
 func TestSubprocess_FinalLineTerminated(t *testing.T) {
-	cmd := Subprocess("wc", "-l")
+	cmd := Subprocess(Process{Name: "wc", Args: []ProcessArg{"-l"}})
 
 	results := runBytes(t, [][]byte{[]byte("a"), []byte("b"), []byte("c")}, cmd)
 	if len(results) == 0 {
@@ -341,13 +342,8 @@ func TestSubprocess_FinalLineTerminated(t *testing.T) {
 // reading, and the pipeline must SUCCEED (no error) — the shell-without-pipefail
 // contract from specs/005 point 6.
 func TestSubprocessStop_ChildDiesOnDownstreamStop(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("sh not available")
-	}
-
 	// Infinite producer: prints "x" forever.
-	yesLike := Subprocess(ProcessName(sh), "-c", "while true; do echo x; done")
+	yesLike := Subprocess(Process{Name: "sh", Args: []ProcessArg{"-c", "while true; do echo x; done"}})
 	pipeline := gloo.Compose[[]byte](yesLike).To(Take[[]byte](3))
 
 	done := make(chan struct{})
@@ -415,8 +411,8 @@ func (nopWriteCloser) Close() error                { return nil }
 // runFakeSubprocess runs Subprocess over empty input with an injected spawn and
 // returns the surfaced error.
 func runFakeSubprocess(proc process) error {
-	sp := func(context.Context, ProcessName, []ProcessArg) process { return proc }
-	cmd := subprocessWith(sp, "fake", nil)
+	sp := func(context.Context, Process) process { return proc }
+	cmd := subprocessWith(sp, Process{Name: "fake"})
 	ctx := context.Background()
 	_, err := gloo.From(ctx, gloo.SliceSource([][]byte{}), cmd).Collect()
 	return err
@@ -477,7 +473,7 @@ func TestSubprocessStdoutPipeError(t *testing.T) {
 // lines stream to the child's stdin, its stdout becomes the output stream.
 // Reserved for irreplaceable external tools — prefer pure-Go patterns.
 func ExampleSubprocess() {
-	upper := Subprocess("tr", "a-z", "A-Z")
+	upper := Subprocess(Process{Name: "tr", Args: []ProcessArg{"a-z", "A-Z"}})
 
 	src := gloo.SliceSource([][]byte{[]byte("hello"), []byte("world")})
 	_, _ = gloo.Run(src, gloo.ByteWriteTo(os.Stdout), upper)
@@ -516,7 +512,7 @@ func endlessByteSource(t *testing.T) (gloo.Stream[[]byte], <-chan struct{}) {
 // hang forever on an endless source.
 func TestSubprocess_ChildExitEarlyStopsEndlessUpstream(t *testing.T) {
 	src, done := endlessByteSource(t)
-	out := Subprocess("head", "-n", "1").Execute(context.Background(), src)
+	out := Subprocess(Process{Name: "head", Args: []ProcessArg{"-n", "1"}}).Execute(context.Background(), src)
 
 	type result struct {
 		err   error
@@ -542,7 +538,7 @@ func TestSubprocess_ChildExitEarlyStopsEndlessUpstream(t *testing.T) {
 // ranges the output to completion finish, with the upstream stopped.
 func TestSubprocess_StartFailureStopsEndlessUpstream(t *testing.T) {
 	src, done := endlessByteSource(t)
-	out := Subprocess("definitely-not-a-real-binary-gloo").Execute(context.Background(), src)
+	out := Subprocess(Process{Name: "definitely-not-a-real-binary-gloo"}).Execute(context.Background(), src)
 	var firstErr error
 	for item := range out.Chan() { // range to completion, no Discard
 		if item.Error != nil && firstErr == nil {
@@ -569,7 +565,7 @@ func TestSubprocess_UpstreamErrorStopsProducingUpstream(t *testing.T) {
 		for send([]byte("more")) {
 		}
 	})
-	out := Subprocess("cat").Execute(context.Background(), src)
+	out := Subprocess(Process{Name: "cat"}).Execute(context.Background(), src)
 
 	errs := make(chan error, 1)
 	go func() {
@@ -608,5 +604,80 @@ func TestSubprocessReadStdoutError(t *testing.T) {
 	}
 	if !errors.Is(err, want) {
 		t.Errorf("got %v, want wrapped cause %v", err, want)
+	}
+}
+
+func TestSubprocess_Process(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GLOO_KEPT", "kept")
+	tests := []struct {
+		name string
+		want string
+		p    Process
+	}{
+		{name: "directory", want: dir, p: Process{Dir: dir, Args: []ProcessArg{"-c", `printf %s "$PWD"`}}},
+		{
+			name: "variables", want: "2 a b kept",
+			p: Process{
+				Env:  []string{"GLOO_A=1", "GLOO_A=2", "GLOO_B=a b"},
+				Args: []ProcessArg{"-c", `echo "$GLOO_A $GLOO_B $GLOO_KEPT"`},
+			},
+		},
+		{
+			name: "ignored exit status",
+			want: "x",
+			p:    Process{IsExitIgnored: true, Args: []ProcessArg{"-c", "echo x; exit 3"}},
+		},
+		{
+			name: "ignored exit status of a signal",
+			want: "x",
+			p:    Process{IsExitIgnored: true, Args: []ProcessArg{"-c", "echo x; kill $$"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.p.Name = "sh"
+			got := runBytes(t, nil, Subprocess(tt.p))
+			if len(got) != 1 || string(got[0]) != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSubprocess_IgnoredExitStatusKeepsOtherErrors(t *testing.T) {
+	missing := Process{Name: "definitely-not-a-real-command-xyz", IsExitIgnored: true}
+	_, err := gloo.From(t.Context(), gloo.SliceSource[[]byte](nil), Subprocess(missing)).Collect()
+	if !errors.Is(err, ErrSubprocessStart) {
+		t.Errorf("got %v, want ErrSubprocessStart", err)
+	}
+}
+
+func TestSubprocess_Stderr(t *testing.T) {
+	file, err := os.Create(t.TempDir() + "/stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := os.Stderr
+	os.Stderr = file
+	t.Cleanup(func() { os.Stderr = parent; _ = file.Close() })
+
+	var buffer bytes.Buffer
+	for _, stderr := range []io.Writer{nil, io.Discard, &buffer} {
+		runBytes(t, nil, Subprocess(Process{Name: "sh", Args: []ProcessArg{"-c", "echo wrong >&2"}, Stderr: stderr}))
+	}
+	inherited, err := os.ReadFile(file.Name())
+	if err != nil || string(inherited) != "wrong\n" {
+		t.Errorf("this process got %q, %v, want one line", inherited, err)
+	}
+	if buffer.String() != "wrong\n" {
+		t.Errorf("the writer got %q, want one line", buffer.String())
+	}
+}
+
+func TestStrings(t *testing.T) {
+	type word string
+	if got := Strings[string]([]word{"a", "b c"}); !slices.Equal(got, []string{"a", "b c"}) {
+		t.Errorf("got %q", got)
 	}
 }

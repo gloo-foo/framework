@@ -122,12 +122,8 @@ func (p FluentPipeline) ToContext(ctx context.Context, cmd any) FluentPipeline {
 	if ctx == nil {
 		ctx = p.ctx
 	}
-	if p.err != nil {
-		return p
-	}
-	if p.state.isConsumed {
-		p.err = ErrPipelineConsumed
-		return p
+	if p.err != nil || p.state.isConsumed {
+		return p // the terminal reports either
 	}
 	out, err := commandOutType(cmd, p.curType)
 	if err != nil {

@@ -29,15 +29,20 @@ import (
 //	}
 func Expand[In, Out any](fn func(In) ([]Out, error)) gloo.Command[In, Out] {
 	return produce(func(in gloo.Stream[In], send func(Out) bool, sendErr func(error)) {
-		eachValue(in, sendErr, func(v In) bool {
-			results, err := fn(v)
-			if err != nil {
-				sendErr(err)
-				return true // the stream continues past a failed item
-			}
-			return sendAll(results, send)
-		})
+		eachValue(in, sendErr, expanding(fn, send))
 	})
+}
+
+// expanding returns the step of eachValue that sends every result of fn. A failed
+// item sends none.
+func expanding[In, Out any](fn func(In) ([]Out, error), send func(Out) bool) func(In) (bool, error) {
+	return func(v In) (bool, error) {
+		results, err := fn(v)
+		if err != nil {
+			return true, err
+		}
+		return sendAll(results, send), nil
+	}
 }
 
 // sendAll emits every expansion of one item, reporting whether the downstream

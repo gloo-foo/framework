@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	gloo "github.com/gloo-foo/framework"
@@ -586,6 +588,92 @@ func TestSubprocess_UpstreamErrorStopsProducingUpstream(t *testing.T) {
 		t.Fatal("pipeline did not terminate after an upstream error (cat never saw EOF)")
 	}
 	waitStopped(t, done, "upstream error over still-producing upstream")
+}
+
+// startFailure is a process that opens its pipes and does not start.
+type startFailure struct {
+	stdin, stdout closeCounter
+	stdoutErr     error
+}
+
+func (p startFailure) StdinPipe() (io.WriteCloser, error) { return p.stdin, nil }
+func (p startFailure) StdoutPipe() (io.ReadCloser, error) { return p.stdout, p.stdoutErr }
+func (startFailure) Start() error                         { return errNoStart }
+func (startFailure) Wait() error                          { return errNoStart }
+
+const errNoStart gloo.Error = "no start"
+
+// closeCounter is a pipe end that counts its closes.
+type closeCounter struct{ closes *int }
+
+func newCloseCounter() closeCounter { return closeCounter{closes: new(int)} }
+
+func (closeCounter) Read([]byte) (int, error)    { return 0, io.EOF }
+func (closeCounter) Write(p []byte) (int, error) { return len(p), nil }
+func (c closeCounter) Close() error              { *c.closes++; return nil }
+
+// Given a process that fails after it opened a pipe,
+// when the command runs,
+// then it reports that one failure and closes each pipe it opened.
+func TestSubprocessClosesItsPipesWhenItDoesNotStart(t *testing.T) {
+	tests := map[string]struct {
+		stdoutErr  error
+		want       error
+		wantStdout int
+	}{
+		"no stdout pipe": {stdoutErr: errors.New("no stdout"), want: ErrSubprocessStdoutPipe, wantStdout: 0},
+		"no start":       {want: ErrSubprocessStart, wantStdout: 1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			proc := startFailure{stdin: newCloseCounter(), stdout: newCloseCounter(), stdoutErr: tt.stdoutErr}
+			cmd := subprocessWith(func(context.Context, Process) process { return proc }, Process{Name: "fake"})
+			var errs []error
+			for item := range cmd.Execute(t.Context(), gloo.StreamOf[[]byte]()).Chan() {
+				errs = append(errs, item.Error)
+			}
+			if len(errs) != 1 || !errors.Is(errs[0], tt.want) {
+				t.Errorf("got errors %v, want only %v", errs, tt.want)
+			}
+			if *proc.stdin.closes != 1 || *proc.stdout.closes != tt.wantStdout {
+				t.Errorf("closed stdin %d and stdout %d times, want 1 and %d",
+					*proc.stdin.closes, *proc.stdout.closes, tt.wantStdout)
+			}
+		})
+	}
+}
+
+// A read that fails leaves a child that still writes, so its pipe is closed.
+func TestSubprocessScanClosesStdoutAfterAReadFailure(t *testing.T) {
+	want := errors.New("stdout torn")
+	rc := &closeTrackingReader{Reader: iotest.ErrReader(want)}
+	if err := (subprocess{stdout: rc}).scan(); !errors.Is(err, want) || !rc.closed {
+		t.Errorf("got %v with closed %t, want %v and a closed pipe", err, rc.closed, want)
+	}
+}
+
+// A child that ignores SIGTERM is killed only if os/exec knows how long to wait.
+func TestRealSpawnLimitsTheWaitForACancelledChild(t *testing.T) {
+	cmd, isCmd := realSpawn(t.Context(), Process{Name: "true"}).(*exec.Cmd)
+	if !isCmd || cmd.WaitDelay != sigtermGracePeriod {
+		t.Errorf("got %v, want a command that waits %v", cmd, sigtermGracePeriod)
+	}
+}
+
+// brokenStdin fails each write, as the pipe of a child that closed its stdin.
+type brokenStdin struct{}
+
+func (brokenStdin) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+func (brokenStdin) Close() error              { return nil }
+
+// A child can stop reading and go on for long. The upstream ends at the failed
+// write, and not only when the child does.
+func TestFeedStdinStopsTheUpstreamWhenTheChildStopsReading(t *testing.T) {
+	src, done := endlessByteSource(t)
+	if err := feedStdin(src, brokenStdin{}); err != nil {
+		t.Errorf("got %v, want no error", err)
+	}
+	waitStopped(t, done, "the child stopped reading")
 }
 
 // failingReadCloser errors on the first read — a stdout pipe torn mid-stream.

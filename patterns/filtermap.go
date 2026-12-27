@@ -37,13 +37,9 @@ func FilterMap[In, Out any](fn func(In) (Out, bool, error)) gloo.Command[In, Out
 func StatefulFilterMap[In, Out any](factory func() func(In) (Out, bool, error)) gloo.Command[In, Out] {
 	return produce(func(in gloo.Stream[In], send func(Out) bool, sendErr func(error)) {
 		fn := factory()
-		eachValue(in, sendErr, func(v In) bool {
+		eachValue(in, sendErr, func(v In) (bool, error) {
 			out, keep, err := fn(v)
-			if err != nil {
-				sendErr(err)
-				return true // the stream continues past a failed item
-			}
-			return !keep || send(out)
+			return err != nil || !keep || send(out), err
 		})
 	})
 }

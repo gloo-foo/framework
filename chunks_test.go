@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	iofs "io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,7 +169,33 @@ func TestChunkAllStopsAtARefusedSend(t *testing.T) {
 	refuse := func([]byte) bool { return false }
 	report := func(err error) { t.Errorf("reported %v, want no error", err) }
 
-	if chunkAll(in, 2, refuse, report) || in.Len() != 4 {
-		t.Errorf("%d bytes left, want an end with 4 left", in.Len())
+	if chunkAll(in, 2, refuse, report); in.Len() != 4 {
+		t.Errorf("%d bytes left, want 4", in.Len())
+	}
+}
+
+// A positive size is the most bytes of a chunk, and any other size is the default.
+func TestChunkSizeOfASource(t *testing.T) {
+	tests := map[string]struct {
+		want []string
+		size ChunkSize
+	}{
+		"one byte": {size: 1, want: []string{"a", "b", "c"}},
+		"two":      {size: 2, want: []string{"ab", "c"}},
+		"zero":     {size: 0, want: []string{"abc"}},
+		"negative": {size: -1, want: []string{"abc"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			source := ChunkReaderSource([]io.Reader{strings.NewReader("abc")}, tt.size)
+			chunks, err := source.Stream(t.Context()).Collect()
+			got := make([]string, len(chunks))
+			for i, chunk := range chunks {
+				got[i] = string(chunk)
+			}
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, %v, want %q", got, err, tt.want)
+			}
+		})
 	}
 }

@@ -40,32 +40,11 @@ func Scan[In, Out any](
 ) gloo.Command[In, Out] {
 	return produce(func(in gloo.Stream[In], send func(Out) bool, sendErr func(error)) {
 		step, end := factory()
-		if !scanAll(in, step, send, sendErr) {
+		if !eachValue(in, sendErr, expanding(step, send)) {
 			return
 		}
 		flush(end, send, sendErr)
 	})
-}
-
-// scanAll drives every input item through step, reporting whether the
-// downstream is still reading at the end of the input.
-func scanAll[In, Out any](
-	in gloo.Stream[In],
-	step func(In) ([]Out, error),
-	send func(Out) bool,
-	sendErr func(error),
-) bool {
-	reading := true
-	eachValue(in, sendErr, func(v In) bool {
-		outs, err := step(v)
-		if err != nil {
-			sendErr(err)
-			return true // the stream continues past a failed item
-		}
-		reading = sendAll(outs, send)
-		return reading
-	})
-	return reading
 }
 
 // flush emits the end-of-stream batch.

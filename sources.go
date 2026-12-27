@@ -68,20 +68,18 @@ func scanBytes(s *bufio.Scanner) []byte {
 	return append([]byte(nil), s.Bytes()...)
 }
 
-// scanAll scans every record from r, sending each scanned value. It returns false the instant send reports the
-// consumer has stopped, so callers stop early.
-func scanAll[T any](r io.Reader, split bufio.SplitFunc, scan scanFunc[T], send func(T) bool, sendErr func(error)) bool {
+// scanAll scans every record from r, sending each scanned value until the consumer stops.
+func scanAll[T any](r io.Reader, split bufio.SplitFunc, scan scanFunc[T], send func(T) bool, sendErr func(error)) {
 	scanner := NewLineScanner(r)
 	scanner.Split(split)
 	for scanner.Scan() {
 		if !send(scan(&scanner)) {
-			return false
+			return
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		sendErr(err)
 	}
-	return true
 }
 
 // scanInput returns the use of one input by a line source.
@@ -92,8 +90,8 @@ func scanInput[T any](
 	send func(T) bool,
 	sendErr func(error),
 ) useInput {
-	return func(r io.Reader) bool {
-		return scanAll(newAwaitedReader(ctx, r, initialScanBufferSize), split, scan, send, sendErr)
+	return func(r io.Reader) {
+		scanAll(newAwaitedReader(ctx, r, initialScanBufferSize), split, scan, send, sendErr)
 	}
 }
 

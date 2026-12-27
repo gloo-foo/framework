@@ -34,18 +34,27 @@ func collectInput[In any](in gloo.Stream[In], sendErr func(error)) ([]In, bool) 
 	return items, true
 }
 
-// eachValue drives every input item through visit, forwarding upstream error
-// items unchanged and CONTINUING — a shell filter keeps processing after
-// writing an error line. visit returns false once the downstream has stopped;
-// the loop then returns and produce's teardown discards the rest.
-func eachValue[In any](in gloo.Stream[In], sendErr func(error), visit func(In) bool) {
+// eachValue drives every input item through step, and reports whether the
+// downstream still reads at the end of the input.
+//
+//   - An error does not end the stream, whether it is an item of the input or
+//     the result of step: a shell filter goes on after it wrote an error line.
+//     The error takes the place of the item.
+//   - step returns false once the downstream has stopped. The loop then ends, and
+//     produce's teardown discards the rest.
+func eachValue[In any](in gloo.Stream[In], sendErr func(error), step func(In) (bool, error)) bool {
 	for item := range in.Chan() {
-		if item.Error != nil {
-			sendErr(item.Error)
+		isReading, err := true, item.Error
+		if err == nil {
+			isReading, err = step(item.Value)
+		}
+		if err != nil {
+			sendErr(err)
 			continue
 		}
-		if !visit(item.Value) {
-			return
+		if !isReading {
+			return false
 		}
 	}
+	return true
 }

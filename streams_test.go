@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/destel/rill"
@@ -388,4 +389,28 @@ func TestStopper_Idempotent(t *testing.T) {
 	if upstreamStops != 1 {
 		t.Errorf("upstream stopped %d times, want 1", upstreamStops)
 	}
+}
+
+// Given a producer that is blocked because nobody reads,
+// when the consumer stops,
+// then the send reports that the item was not taken.
+func TestGenerateBlockedSendReportsTheStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		taken, isEnded := 0, false
+		stream := Generate(t.Context(), func(_ context.Context, send func(int) bool, _ func(error)) {
+			for send(taken) {
+				taken++
+			}
+			isEnded = true
+		})
+		synctest.Wait() // the buffer is full, and send blocks
+		if isEnded {
+			t.Fatal("send returned before the consumer stopped")
+		}
+		stream.stop()
+		synctest.Wait()
+		if !isEnded || taken != streamBuffer {
+			t.Errorf("ended %t after %d items, want an end after %d", isEnded, taken, streamBuffer)
+		}
+	})
 }

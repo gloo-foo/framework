@@ -3,9 +3,12 @@ package patterns_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/destel/rill"
 	"github.com/spf13/afero"
 
 	gloo "github.com/gloo-foo/framework"
@@ -198,4 +201,73 @@ func TestComposition_EmptyInput(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { expectStrings(t, run(t, []string{}, cmd)) })
 	}
+}
+
+const (
+	errItem     gloo.Error = "item failed"
+	errUpstream gloo.Error = "upstream failed"
+)
+
+// passing returns item, or errItem for "bad".
+func passing(item string) (string, error) {
+	if item == "bad" {
+		return "not sent", errItem
+	}
+	return item, nil
+}
+
+// The patterns that work item by item, each as a command that passes its items.
+func perItemCommands() map[string]gloo.Command[string, string] {
+	batch := func(item string) ([]string, error) {
+		out, err := passing(item)
+		return []string{out}, err
+	}
+	return map[string]gloo.Command[string, string]{
+		"Map":         patterns.Map(passing),
+		"StatefulMap": patterns.StatefulMap(func() func(string) (string, error) { return passing }),
+		"Tap": patterns.Tap(func(item string) error {
+			_, err := passing(item)
+			return err
+		}),
+		"Filter": patterns.Filter(func(item string) (bool, error) {
+			_, err := passing(item)
+			return true, err
+		}),
+		"FilterMap": patterns.FilterMap(func(item string) (string, bool, error) {
+			out, err := passing(item)
+			return out, true, err
+		}),
+		"Expand": patterns.Expand(batch),
+		"Scan": patterns.Scan(func() (func(string) ([]string, error), func() ([]string, error)) {
+			return batch, func() ([]string, error) { return nil, nil }
+		}),
+	}
+}
+
+// Given an input with an item that fails and an error of the upstream,
+// when a pattern works item by item,
+// then each error takes the place of its item, and the items after it follow.
+func TestPerItemPatternsContinueAfterAnError(t *testing.T) {
+	input := []rill.Try[string]{{Value: "a"}, {Value: "bad"}, {Value: "b"}, {Error: errUpstream}, {Value: "c"}}
+	want := []rill.Try[string]{{Value: "a"}, {Error: errItem}, {Value: "b"}, {Error: errUpstream}, {Value: "c"}}
+	for name, cmd := range perItemCommands() {
+		t.Run(name, func(t *testing.T) {
+			items := make(chan rill.Try[string], len(input))
+			for _, item := range input {
+				items <- item
+			}
+			close(items)
+			var got []rill.Try[string]
+			for item := range cmd.Execute(t.Context(), gloo.Wrap(items)).Chan() {
+				got = append(got, item)
+			}
+			if !slices.EqualFunc(got, want, sameItem) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func sameItem(got, want rill.Try[string]) bool {
+	return got.Value == want.Value && errors.Is(got.Error, want.Error)
 }

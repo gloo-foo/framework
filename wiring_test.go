@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -221,6 +222,22 @@ func TestWriteToWriteErrorStopsEndlessUpstream(t *testing.T) {
 		t.Errorf("got %v, want %v", err, wantErr)
 	}
 	waitClosed(t, src.done, "write error over endless upstream")
+}
+
+// A stream error stops the upstream too, which can go on after an error.
+func TestWriteToStreamErrorStopsEndlessUpstream(t *testing.T) {
+	done := make(chan struct{})
+	wantErr := errors.New("one bad line")
+	src := Generate(t.Context(), func(_ context.Context, send func(string) bool, sendErr func(error)) {
+		defer close(done)
+		sendErr(wantErr)
+		for send("x") {
+		}
+	})
+	if _, err := WriteTo(io.Discard).Consume(t.Context(), src); !errors.Is(err, wantErr) {
+		t.Errorf("got %v, want %v", err, wantErr)
+	}
+	waitClosed(t, done, "stream error over endless upstream")
 }
 
 // firstLineSink consumes one line and returns early without draining — the

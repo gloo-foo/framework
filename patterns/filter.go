@@ -61,15 +61,11 @@ func Filter[T any](fn func(T) (bool, error)) gloo.Command[T, T] {
 //	    })
 //	}
 func StatefulFilter[T any](factory func() func(T) (bool, error)) gloo.Command[T, T] {
-	return produce(func(in gloo.Stream[T], send func(T) bool, sendErr func(error)) {
+	return StatefulFilterMap(func() func(T) (T, bool, error) {
 		fn := factory()
-		eachValue(in, sendErr, func(v T) bool {
+		return func(v T) (T, bool, error) {
 			keep, err := fn(v)
-			if err != nil {
-				sendErr(err)
-				return true // the stream continues past a failed item
-			}
-			return !keep || send(v)
-		})
+			return v, keep, err
+		}
 	})
 }

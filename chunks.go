@@ -67,31 +67,31 @@ func (s chunkFileSource) Stream(ctx context.Context) Stream[[]byte] {
 
 // chunkInput returns the use of one input by a chunk source.
 func chunkInput(ctx context.Context, size ChunkSize, send func([]byte) bool, sendErr func(error)) useInput {
-	return func(r io.Reader) bool {
-		return chunkAll(newAwaitedReader(ctx, r, size), size, send, sendErr)
+	return func(r io.Reader) {
+		chunkAll(newAwaitedReader(ctx, r, size), size, send, sendErr)
 	}
 }
 
 // chunkAll reads r to EOF in size-byte chunks, sending each verbatim. Each
 // chunk is a fresh allocation because downstream stages may retain it.
-func chunkAll(r io.Reader, size ChunkSize, send func([]byte) bool, sendErr func(error)) bool {
+func chunkAll(r io.Reader, size ChunkSize, send func([]byte) bool, sendErr func(error)) {
 	for {
 		buf := make([]byte, size)
 		n, err := r.Read(buf)
 		if n > 0 && !send(buf[:n]) {
-			return false
+			return
 		}
 		if err != nil {
-			return reportReadEnd(err, sendErr)
+			reportReadEnd(err, sendErr)
+			return
 		}
 	}
 }
 
 // reportReadEnd reports a read failure, staying silent on a normal end of
 // input.
-func reportReadEnd(err error, sendErr func(error)) bool {
+func reportReadEnd(err error, sendErr func(error)) {
 	if !errors.Is(err, io.EOF) {
 		sendErr(err)
 	}
-	return true
 }

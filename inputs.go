@@ -7,8 +7,8 @@ import (
 	"github.com/spf13/afero"
 )
 
-// useInput reads one input, reporting false once the consumer has stopped.
-type useInput func(io.Reader) bool
+// useInput reads one input, to its end or until the consumer stops.
+type useInput func(io.Reader)
 
 // await returns the result of call, or false when ctx ends first. The call then
 // goes on in its goroutine, and late receives its result. It does not start a call
@@ -109,14 +109,14 @@ func eachReader(ctx context.Context, readers []io.Reader, use useInput, sendErr 
 }
 
 // useAndClose uses r, and closes it if it is a Closer (S3). It reports whether the
-// next input follows.
+// next input follows: a consumer that stops ends ctx too.
 func useAndClose(ctx context.Context, r io.Reader, use useInput, sendErr func(error)) bool {
-	isReading := use(r)
+	use(r)
 	if c, ok := r.(io.Closer); ok {
 		reportClose(ctx, c, sendErr)
 	}
 
-	return isReading && ctx.Err() == nil
+	return ctx.Err() == nil
 }
 
 // reportClose closes c. After the end of ctx the cause is the error of the stream

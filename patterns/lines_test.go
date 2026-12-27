@@ -1,6 +1,7 @@
 package patterns_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -52,6 +53,18 @@ func TestLinesSendsEachLineAsItArrives(t *testing.T) {
 	cmd := gloo.Pipe(gloo.Pipe(chunks, textLines()), patterns.Take[string](3))
 	observe(cmd, countUp{done: done}.Stream(t.Context())).check(t, []string{"a", "ba", "ba"})
 	waitClosed(t, done, "Lines")
+}
+
+// The consumer has stopped before the first line, so the output has no text, and
+// its only error is the reason of the stop.
+func TestLinesSendsNothingAfterTheConsumerStopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	lines := patterns.Lines().Execute(ctx, gloo.StreamOf([]byte("a\nrest")))
+	got, err := lines.Collect()
+	if len(got) != 0 || !errors.Is(err, context.Canceled) {
+		t.Errorf("got %q, %v, want no lines and %v", got, err, context.Canceled)
+	}
 }
 
 func TestLinesLeavesTheChunksUnchanged(t *testing.T) {

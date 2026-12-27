@@ -56,7 +56,6 @@ func TestWalk(t *testing.T) {
 		},
 		{name: "W1 a root with a separator", root: "/r/b/c/", want: []string{"0 /r/b/c/", "1 /r/b/c/y"}},
 		{name: "W1 the root of the filesystem", root: "/", want: []string{"0 /", "1 /r"}, descend: func(e gloo.Entry) bool { return e.Depth < 1 }},
-		{name: "W1 an empty root", root: "", want: []string{"0 ", "1 r"}, descend: func(e gloo.Entry) bool { return e.Depth < 1 }},
 		{name: "W1 a file", root: "/r/a", want: []string{"0 /r/a"}},
 		{
 			name: "W2 a limit", root: "/r", descend: func(e gloo.Entry) bool { return e.Depth < 1 },
@@ -73,6 +72,20 @@ func TestWalk(t *testing.T) {
 				t.Errorf("got %q, %v, want %q", got, errs, tt.want)
 			}
 		})
+	}
+}
+
+// TestWalk_EmptyRoot checks that the filesystem decides whether an empty root exists.
+// It does below a base path, and it does not in the operating system.
+func TestWalk_EmptyRoot(t *testing.T) {
+	based := afero.NewBasePathFs(tree(t, "/r/a", "/r/b"), "/r")
+	got, errs := walked(t, gloo.Walk{Fs: based})
+	if want := []string{"0 ", "1 a", "1 b"}; !slices.Equal(got, want) || errs != nil {
+		t.Errorf("got %q, %v, want %q", got, errs, want)
+	}
+	got, errs = walked(t, gloo.Walk{Fs: afero.NewOsFs()})
+	if got != nil || len(errs) != 1 || !errors.Is(errs[0], fs.ErrNotExist) {
+		t.Errorf("got %q, %v, want one error", got, errs)
 	}
 }
 
